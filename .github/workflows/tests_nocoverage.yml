@@ -25,7 +25,7 @@ jobs:
         uses: "hacs/action@main"
         with:
           category: "integration"
-          ignore: "topics brands"
+          ignore: "topics"
   
   # Ensure translations/en.json stays in sync with strings.json
   translations:
