@@ -136,6 +136,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             phyn_brand="phyn", session=session,
             client_id=client_id
         )
+        homes = await client.home.get_homes(entry.data[CONF_USERNAME])
     except AuthenticationError as error:
         raise ConfigEntryAuthFailed(
             translation_domain=DOMAIN,
@@ -151,8 +152,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
         else:
             raise error
-
-    homes = await client.home.get_homes(entry.data[CONF_USERNAME])
 
     _LOGGER.debug("Phyn homes: %s", homes)
 

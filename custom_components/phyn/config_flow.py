@@ -1,7 +1,6 @@
 """Config flow for phyn integration."""
 from aiophyn import async_get_api
-from aiophyn.errors import RequestError
-from botocore.exceptions import ClientError
+from aiophyn.errors import AuthenticationError, RequestError
 import voluptuous as vol
 
 from homeassistant import config_entries, core, exceptions
@@ -30,18 +29,18 @@ REAUTH_SCHEMA = vol.Schema({
 async def _get_api_and_homes(hass: core.HomeAssistant, username: str, password: str):
     """Authenticate and return (api, homes).
 
-    Raises CannotConnect or propagates ClientError on auth failure.
+    Raises CannotConnect, or propagates AuthenticationError on rejected credentials.
     """
     session = async_get_clientsession(hass)
     try:
         api = await async_get_api(
             username, password, phyn_brand="phyn", session=session
         )
+        homes = await api.home.get_homes(username)
     except RequestError as request_error:
         LOGGER.error("Error connecting to the Phyn API: %s", request_error)
         raise CannotConnect from request_error
 
-    homes = await api.home.get_homes(username)
     return api, homes
 
 
@@ -118,11 +117,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     user_input[CONF_USERNAME],
                     user_input[CONF_PASSWORD],
                 )
-            except ClientError as error:
-                if error.response['Error']['Code'] == "NotAuthorizedException":
-                    errors["base"] = "invalid_auth"
-                else:
-                    errors["base"] = "cannot_connect"
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
@@ -168,18 +164,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(self, user_input=None):
         errors = {}
         if user_input is not None:
-            reauth_entry = self._get_reauth_entry()
+            # Reconfigure redirects here when the stored credentials are rejected.
+            if self.source == config_entries.SOURCE_RECONFIGURE:
+                reauth_entry = self._get_reconfigure_entry()
+            else:
+                reauth_entry = self._get_reauth_entry()
             try:
                 await _get_api_and_homes(
                     self.hass,
                     user_input[CONF_USERNAME],
                     user_input[CONF_PASSWORD],
                 )
-            except ClientError as error:
-                if error.response['Error']['Code'] == "NotAuthorizedException":
-                    errors["base"] = "invalid_auth"
-                else:
-                    errors["base"] = "cannot_connect"
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
@@ -211,8 +208,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             password = reconfigure_entry.data[CONF_PASSWORD]
             try:
                 _, homes = await _get_api_and_homes(self.hass, username, password)
-            except (ClientError, CannotConnect):
+            except AuthenticationError:
                 return await self.async_step_reauth_confirm()
+            except CannotConnect:
+                return self.async_abort(reason="cannot_connect")
 
             self._homes = homes
             current_ids = reconfigure_entry.data.get(CONF_DEVICE_IDS, [])

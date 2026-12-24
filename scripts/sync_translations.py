@@ -39,6 +39,7 @@ COMMON_STRINGS = {
     "common::config_flow::error::invalid_auth": "Invalid authentication",
     "common::config_flow::error::unknown": "Unexpected error",
     "common::config_flow::abort::already_configured_device": "Device is already configured",
+    "common::config_flow::abort::reauth_successful": "Re-authentication was successful",
 }
 
 
