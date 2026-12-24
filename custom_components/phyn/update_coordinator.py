@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import inspect
 from typing import TYPE_CHECKING, Any
 
 # Down-cycles (60s each) before asking aiophyn to reconnect the MQTT client
@@ -80,14 +81,62 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         """Return list of devices."""
         return self._devices
 
+    async def _async_handle_auth_error(self, error: AuthenticationError) -> RequestError:
+        """Verify an AuthenticationError via fresh SRP login before triggering reauth.
+
+        aiophyn <= 2026.11.1 raises AuthenticationError on transient HTTP 401/403
+        API responses without attempting a full SRP login, and Home Assistant's
+        DataUpdateCoordinator hides the underlying exception message at ERROR
+        level while permanently halting polling on ConfigEntryAuthFailed.
+
+        If a fresh SRP login succeeds, the stored credentials are valid and the
+        error is downgraded to a transient RequestError so polling continues.
+        If Cognito is unreachable (RequestError), it is likewise treated as
+        transient. Only when fresh SRP authentication itself fails with
+        AuthenticationError (or async_authenticate is unavailable) do we raise
+        ConfigEntryAuthFailed.
+        """
+        LOGGER.warning("Phyn authentication error: %s", error)
+        async_authenticate = getattr(self.api_client, "async_authenticate", None)
+        if inspect.iscoroutinefunction(async_authenticate):
+            try:
+                await async_authenticate(allow_refresh=False)
+            except AuthenticationError as srp_error:
+                LOGGER.warning(
+                    "Fresh Phyn SRP authentication also failed: %s", srp_error
+                )
+                raise ConfigEntryAuthFailed(
+                    translation_domain="phyn",
+                    translation_key="auth_failed",
+                ) from srp_error
+            except RequestError as req_error:
+                LOGGER.warning(
+                    "Could not verify Phyn credentials due to transient error: %s",
+                    req_error,
+                )
+                return req_error
+            LOGGER.warning(
+                "Fresh Phyn SRP login succeeded after API auth error (%s); "
+                "treating as transient",
+                error,
+            )
+            return RequestError(str(error))
+
+        raise ConfigEntryAuthFailed(
+            translation_domain="phyn",
+            translation_key="auth_failed",
+        ) from error
+
     async def _async_update_data(self) -> None:
         """Update data via library."""
+        last_state_error: RequestError | None = None
+
         try:
             self._alert_active_summary = await self.api_client.alert.get_active_summary(
                 self.api_client.username, "unresolved"
             )
-        except AuthenticationError:
-            raise
+        except AuthenticationError as error:
+            last_state_error = await self._async_handle_auth_error(error)
         except Exception as err:  # noqa: BLE001
             LOGGER.warning("Could not fetch alert active summary: %s", err)
 
@@ -97,45 +146,46 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         # in the last 60 s will be at the top of the most-recent list.
         alert_limit = 50 if not self._alert_initial_fetch_done else 20
 
-        home_ids = {device.home_id for device in self._devices}
-        for home_id in home_ids:
-            # Request only the union of alert types declared by devices in this
-            # home.  Homes with no alert-consuming devices skip the call entirely.
-            types = sorted({
-                t
-                for device in self._devices
-                if device.home_id == home_id
-                for t in device.ALERT_EVENT_TYPES
-            })
-            if not types:
-                continue
-            try:
-                self._alert_latest_by_home[home_id] = await self.api_client.alert.get_latest(
-                    self.api_client.username,
-                    home_id,
-                    alert_type=types,
-                    limit=alert_limit,
-                )
-            except AuthenticationError:
-                raise
-            except Exception as err:  # noqa: BLE001
-                LOGGER.warning("Could not fetch latest alerts for home %s: %s", home_id, err)
+        if last_state_error is None:
+            home_ids = {device.home_id for device in self._devices}
+            for home_id in home_ids:
+                # Request only the union of alert types declared by devices in this
+                # home.  Homes with no alert-consuming devices skip the call entirely.
+                types = sorted({
+                    t
+                    for device in self._devices
+                    if device.home_id == home_id
+                    for t in device.ALERT_EVENT_TYPES
+                })
+                if not types:
+                    continue
+                try:
+                    self._alert_latest_by_home[home_id] = await self.api_client.alert.get_latest(
+                        self.api_client.username,
+                        home_id,
+                        alert_type=types,
+                        limit=alert_limit,
+                    )
+                except AuthenticationError as error:
+                    last_state_error = await self._async_handle_auth_error(error)
+                    break
+                except Exception as err:  # noqa: BLE001
+                    LOGGER.warning("Could not fetch latest alerts for home %s: %s", home_id, err)
 
-        self._alert_initial_fetch_done = True
+            if last_state_error is None:
+                self._alert_initial_fetch_done = True
 
-        last_state_error: RequestError | None = None
-        for device in self._devices:
-            try:
-                async with timeout(20):
-                    await device.async_update_data()
-            except AuthenticationError as error:
-                raise ConfigEntryAuthFailed(
-                    translation_domain="phyn",
-                    translation_key="auth_failed",
-                ) from error
-            except RequestError as error:
-                last_state_error = error
-                break
+        if last_state_error is None:
+            for device in self._devices:
+                try:
+                    async with timeout(20):
+                        await device.async_update_data()
+                except AuthenticationError as error:
+                    last_state_error = await self._async_handle_auth_error(error)
+                    break
+                except RequestError as error:
+                    last_state_error = error
+                    break
 
         if last_state_error is not None:
             self._state_fetch_failures += 1
