@@ -2,7 +2,6 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
-from aiophyn.errors import RequestError
 from asyncio import timeout
 
 from homeassistant.components.binary_sensor import (
@@ -25,7 +24,6 @@ from homeassistant.const import (
     UnitOfVolume,
 )
 
-from homeassistant.helpers.update_coordinator import UpdateFailed
 import homeassistant.util.dt as dt_util
 
 from ..const import LOGGER
@@ -95,21 +93,21 @@ class PhynClassicDevice(PhynDevice):
         ]
 
     async def async_update_data(self):
-        """Update data via library."""
-        try:
-            async with timeout(20):
-                await self._update_device_state()
-                await self._update_alerts()
-                await self._update_alert_events()
-                await self._update_consumption_data()
+        """Update data via library.
 
-                #Update every hour
-                if self._update_count % 60 == 0:
-                    await self._update_firmware_information()
+        RequestError propagates: the coordinator decides whether to tolerate it.
+        """
+        async with timeout(20):
+            await self._update_device_state()
+            await self._update_alerts()
+            await self._update_alert_events()
+            await self._update_consumption_data()
 
-                self._update_count += 1
-        except (RequestError) as error:
-            raise UpdateFailed(error) from error
+            #Update every hour
+            if self._update_count % 60 == 0:
+                await self._update_firmware_information()
+
+            self._update_count += 1
 
     @property
     def alert_battery(self) -> bool:

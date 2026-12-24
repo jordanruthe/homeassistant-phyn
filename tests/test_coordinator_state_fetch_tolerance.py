@@ -21,6 +21,9 @@ from aiophyn.errors import AuthenticationError, RequestError
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from custom_components.phyn.devices.pc import PhynClassicDevice
+from custom_components.phyn.devices.pp import PhynPlusDevice
+from custom_components.phyn.devices.pw import PhynWaterSensorDevice
 from custom_components.phyn.update_coordinator import (
     STATE_FETCH_FAILURE_THRESHOLD,
     PhynDataUpdateCoordinator,
@@ -159,3 +162,23 @@ class TestStateFetchFailureTolerance:
         except ConfigEntryAuthFailed:
             pass
         assert coord._state_fetch_failures == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("device_cls", "product_code"),
+        [
+            (PhynPlusDevice, "PP2"),
+            (PhynClassicDevice, "PC1"),
+            (PhynWaterSensorDevice, "PW1"),
+        ],
+    )
+    async def test_real_device_failures_are_tolerated(self, device_cls, product_code):
+        """Real devices must let RequestError reach the coordinator."""
+        coord = _make_coordinator()
+        coord.api_client.device.get_state = AsyncMock(side_effect=RequestError("blip"))
+        coord._devices = [device_cls(coord, "home1", "device1", product_code)]
+
+        for _ in range(STATE_FETCH_FAILURE_THRESHOLD - 1):
+            await coord._async_update_data()
+        with pytest.raises(UpdateFailed):
+            await coord._async_update_data()
