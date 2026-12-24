@@ -68,6 +68,7 @@ def _make_coordinator(device_mock=None, *, auth_side_effect=None):
         coordinator._mqtt_down_cycles = 0
         coordinator._reload_in_progress = False
         coordinator._state_fetch_failures = 0
+        coordinator._state_fetch_succeeded = True
         coordinator.logger = MagicMock()
         coordinator.name = "test-coordinator"
         coordinator.update_interval = None

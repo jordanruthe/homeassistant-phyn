@@ -30,7 +30,7 @@ from custom_components.phyn.update_coordinator import (
 )
 
 
-def _make_coordinator(device_mock=None):
+def _make_coordinator(device_mock=None, *, had_success=True):
     """Build a minimal coordinator for testing _async_update_data.
 
     Bypasses DataUpdateCoordinator.__init__ and provides fakes for all the
@@ -65,6 +65,7 @@ def _make_coordinator(device_mock=None):
         coordinator._mqtt_down_cycles = 0
         coordinator._reload_in_progress = False
         coordinator._state_fetch_failures = 0
+        coordinator._state_fetch_succeeded = had_success
         coordinator.logger = MagicMock()
         coordinator.name = "test-coordinator"
         coordinator.update_interval = None
@@ -182,3 +183,19 @@ class TestStateFetchFailureTolerance:
             await coord._async_update_data()
         with pytest.raises(UpdateFailed):
             await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_failure_before_any_success_raises(self):
+        """With no earlier data to show, the first failure is not tolerated."""
+        coord = _make_coordinator(
+            _device_that_raises(RequestError("blip")), had_success=False
+        )
+        with pytest.raises(UpdateFailed):
+            await coord._async_update_data()
+
+        # Tolerance starts once a poll has succeeded.
+        coord._devices = [_device_that_succeeds()]
+        await coord._async_update_data()
+        coord._devices = [_device_that_raises(RequestError("blip"))]
+        await coord._async_update_data()
+        assert coord._state_fetch_failures == 1

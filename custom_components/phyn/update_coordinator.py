@@ -53,6 +53,7 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         self._mqtt_down_cycles: int = 0
         self._reload_in_progress: bool = False
         self._state_fetch_failures: int = 0
+        self._state_fetch_succeeded: bool = False
 
         super().__init__(
             hass,
@@ -189,7 +190,12 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
 
         if last_state_error is not None:
             self._state_fetch_failures += 1
-            if self._state_fetch_failures >= STATE_FETCH_FAILURE_THRESHOLD:
+            # Until one poll has succeeded there is no earlier state to keep
+            # showing, so entities must be unavailable rather than empty.
+            if (
+                not self._state_fetch_succeeded
+                or self._state_fetch_failures >= STATE_FETCH_FAILURE_THRESHOLD
+            ):
                 raise UpdateFailed(last_state_error) from last_state_error
             LOGGER.warning(
                 "Transient error fetching Phyn device state (%s/%s): %s",
@@ -200,6 +206,7 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
             return
 
         self._state_fetch_failures = 0
+        self._state_fetch_succeeded = True
 
         # MQTT watchdog, two tiers:
         #  1. After MQTT_DOWN_RECONNECT_THRESHOLD cycles, ask aiophyn to reconnect
