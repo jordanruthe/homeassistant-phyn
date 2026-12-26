@@ -1,6 +1,7 @@
 """Phyn device object."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import inspect
 from typing import TYPE_CHECKING, Any
@@ -12,6 +13,9 @@ MQTT_DOWN_RECONNECT_THRESHOLD = 2
 # briefly unavailable during a reload, so this is a last resort.
 MQTT_DOWN_RELOAD_THRESHOLD = 10
 STATE_FETCH_FAILURE_THRESHOLD = 3  # ~3 min at 60s polls before surfacing UpdateFailed
+# Devices refreshed at the same time. Bounded so large installs don't send
+# the Phyn API one burst of requests per poll.
+MAX_CONCURRENT_DEVICE_UPDATES = 5
 
 from aiophyn.api import API
 from aiophyn.errors import AuthenticationError, RequestError
@@ -128,6 +132,26 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
             translation_key="auth_failed",
         ) from error
 
+    async def _async_update_devices(self) -> list[BaseException | None]:
+        """Refresh all devices concurrently.
+
+        Returns one entry per device, in device order: None on success,
+        otherwise the exception it raised. One device failing does not stop
+        the others from refreshing.
+        """
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_DEVICE_UPDATES)
+
+        async def _update(device: PhynDevice) -> None:
+            # Start the timeout inside the semaphore so that time spent
+            # queueing doesn't count against the device.
+            async with semaphore, timeout(20):
+                await device.async_update_data()
+
+        return await asyncio.gather(
+            *(_update(device) for device in self._devices),
+            return_exceptions=True,
+        )
+
     async def _async_update_data(self) -> None:
         """Update data via library."""
         last_state_error: RequestError | None = None
@@ -177,16 +201,19 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
                 self._alert_initial_fetch_done = True
 
         if last_state_error is None:
-            for device in self._devices:
-                try:
-                    async with timeout(20):
-                        await device.async_update_data()
-                except AuthenticationError as error:
+            # The first failure in device order decides the outcome. Handling it
+            # here, after every device has finished, means an expired session
+            # triggers one login check rather than one per device.
+            for error in await self._async_update_devices():
+                if error is None:
+                    continue
+                if isinstance(error, AuthenticationError):
                     last_state_error = await self._async_handle_auth_error(error)
-                    break
-                except RequestError as error:
+                elif isinstance(error, RequestError):
                     last_state_error = error
-                    break
+                else:
+                    raise error
+                break
 
         if last_state_error is not None:
             self._state_fetch_failures += 1
