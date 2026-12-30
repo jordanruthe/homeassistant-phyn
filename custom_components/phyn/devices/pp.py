@@ -155,12 +155,14 @@ class PhynPlusDevice(PhynDevice):
         return round(flow["v"], 3)
 
     @property
-    def current_psi(self) -> float:
+    def current_psi(self) -> float | None:
         """Return the current pressure in psi."""
+        # REST get_state() has no live reading ("v"), only a summary ("mean",
+        # "min", ...) that can be hours old. Don't report it as current.
         pressure = self._device_state.get("pressure", {})
-        if "v" in pressure:
-            return round(pressure["v"], 2)
-        return round(pressure.get("mean", 0), 2)
+        if "v" not in pressure:
+            return None
+        return round(pressure["v"], 2)
 
     @property
     def leak_test_running(self) -> bool:
@@ -169,12 +171,14 @@ class PhynPlusDevice(PhynDevice):
         return sov_status.get("v") == "LeakExp"
 
     @property
-    def temperature(self) -> float:
+    def temperature(self) -> float | None:
         """Return the current temperature in degrees F."""
+        # REST get_state() has no live reading ("v"), only a summary ("mean",
+        # "min", ...) that can be hours old. Don't report it as current.
         temp = self._device_state.get("temperature", {})
-        if "v" in temp:
-            return round(temp["v"], 2)
-        return round(temp.get("mean", 0), 2)
+        if "v" not in temp:
+            return None
+        return round(temp["v"], 2)
 
     @property
     def scheduled_leak_test_enabled(self) -> bool | None:
